@@ -1,0 +1,87 @@
+{
+  "name": "test-freshness",
+  "displayName": "Test Freshness",
+  "description": "Shows whether Python, JavaScript, Go, or Rust test results are current for this workspace.",
+  "version": "0.1.0",
+  "publisher": "fabsgb",
+  "license": "AGPL-3.0-only",
+  "keywords": [
+    "python",
+    "javascript",
+    "typescript",
+    "go",
+    "rust",
+    "testing",
+    "test freshness",
+    "workspace"
+  ],
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:pythonTestFreshness.runTests"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "pythonTestFreshness.runTests",
+        "title": "Tests: Run All and Update Freshness"
+      }
+    ],
+    "configuration": {
+      "title": "Test Freshness",
+      "properties": {
+        "pythonTestFreshness.pythonPath": {
+          "type": "string",
+          "default": "",
+          "description": "Python executable to run. Empty uses the Python extension's configured interpreter, then python3."
+        },
+        "pythonTestFreshness.testLanguage": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "python",
+            "javascript",
+            "go",
+            "rust"
+          ],
+          "enumDescriptions": [
+            "Detect the test language from workspace files.",
+            "Run Python unittest.",
+            "Run the built-in Node.js test runner.",
+            "Run Go tests.",
+            "Run Cargo tests."
+          ],
+          "default": "auto",
+          "description": "Test language/profile used for full workspace test runs."
+        },
+        "pythonTestFreshness.testExecutable": {
+          "type": "string",
+          "default": "",
+          "description": "Optional executable override. Empty uses the selected language's standard executable."
+        },
+        "pythonTestFreshness.testArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Optional arguments overriding the selected language profile."
+        },
+        "pythonTestFreshness.testCwd": {
+          "type": "string",
+          "default": "",
+          "description": "Working directory for tests, relative to the workspace root. Empty uses the workspace root."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}
