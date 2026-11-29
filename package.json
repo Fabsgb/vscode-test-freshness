@@ -2,7 +2,7 @@
   "name": "test-freshness",
   "displayName": "Test Freshness",
   "description": "Shows whether Python, JavaScript, Go, or Rust test results are current for this workspace.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "publisher": "Fabsgb",
   "icon": "icon.png",
   "license": "AGPL-3.0-only",
