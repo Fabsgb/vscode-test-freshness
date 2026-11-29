@@ -2,9 +2,13 @@
   "name": "test-freshness",
   "displayName": "Test Freshness",
   "description": "Shows whether Python, JavaScript, Go, or Rust test results are current for this workspace.",
-  "version": "0.1.0",
-  "publisher": "fabsgb",
+  "version": "0.1.1",
+  "publisher": "Fabsgb",
   "license": "AGPL-3.0-only",
+  "repository": {
+    "url": "https://github.com/Fabsgb/vscode-test-freshness.git"
+  },
+  "homepage": "https://codeberg.org/Fabsgb/vscode-test-freshness",
   "keywords": [
     "python",
     "javascript",
@@ -19,7 +23,7 @@
     "vscode": "^1.85.0"
   },
   "categories": [
-    "Other"
+    "Testing"
   ],
   "main": "./extension.js",
   "activationEvents": [
@@ -39,7 +43,7 @@
         "pythonTestFreshness.pythonPath": {
           "type": "string",
           "default": "",
-          "description": "Python executable to run. Empty uses the Python extension's configured interpreter, then python3."
+          "description": "Python executable to run. Empty uses python.defaultInterpreterPath when set, then python3 (python on Windows). A missing bare 'python' command on Unix falls back to python3."
         },
         "pythonTestFreshness.testLanguage": {
           "type": "string",
@@ -76,7 +80,7 @@
         "pythonTestFreshness.testCwd": {
           "type": "string",
           "default": "",
-          "description": "Working directory for tests, relative to the workspace root. Empty uses the workspace root."
+          "description": "Working directory for tests. Supports ${workspaceFolder} and ${workspaceFolderBasename}; empty uses python.testing.cwd for Python runs when set, otherwise the workspace root."
         }
       }
     }

@@ -78,6 +78,36 @@ async function detectLanguage(workspaceRoot) {
   return "python";
 }
 
+function resolveTestCwd(options) {
+  const configuredCwd =
+    options.testCwd.trim() ||
+    (options.language === "python" ? options.pythonCwd.trim() : "");
+  const workspaceRoot = path.resolve(options.workspaceRoot);
+  const expandedCwd = configuredCwd
+    .replaceAll("${workspaceFolder}", workspaceRoot)
+    .replaceAll(
+      "${workspaceFolderBasename}",
+      path.basename(workspaceRoot),
+    );
+  return expandedCwd
+    ? path.resolve(workspaceRoot, expandedCwd)
+    : workspaceRoot;
+}
+
+function getPythonFallbackExecutable(executable, platform) {
+  if (executable.includes("/") || executable.includes("\\")) {
+    return "";
+  }
+  const command = executable.toLowerCase();
+  if (platform === "win32" && command === "python3") {
+    return "python";
+  }
+  if (platform !== "win32" && command === "python") {
+    return "python3";
+  }
+  return "";
+}
+
 async function resolveTestRun(options) {
   const language =
     options.language && options.language !== "auto"
@@ -85,12 +115,30 @@ async function resolveTestRun(options) {
       : await detectLanguage(options.workspaceRoot);
   const profile = profiles[language] || profiles.python;
   const customArgs = Array.isArray(options.testArgs) ? options.testArgs : [];
+  const unittestArgs = Array.isArray(options.unittestArgs)
+    ? options.unittestArgs
+    : [];
+  const profileArgs =
+    language === "python" && customArgs.length === 0 && unittestArgs.length > 0
+      ? [
+          "-m",
+          "unittest",
+          ...(unittestArgs[0] === "discover"
+            ? unittestArgs
+            : ["discover", ...unittestArgs]),
+        ]
+      : profile.args;
   return {
     language,
     label: profile.label,
     executable: profile.executable(options),
-    args: customArgs.length > 0 ? customArgs : profile.args,
+    args: customArgs.length > 0 ? customArgs : profileArgs,
   };
 }
 
-module.exports = { detectLanguage, resolveTestRun };
+module.exports = {
+  detectLanguage,
+  getPythonFallbackExecutable,
+  resolveTestCwd,
+  resolveTestRun,
+};

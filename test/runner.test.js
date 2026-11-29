@@ -21,7 +21,12 @@ const { mkdtemp, mkdir, rm, writeFile } = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { detectLanguage, resolveTestRun } = require("../runner");
+const {
+  detectLanguage,
+  getPythonFallbackExecutable,
+  resolveTestCwd,
+  resolveTestRun,
+} = require("../runner");
 
 test("built-in language profiles use standard commands", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "test-freshness-"));
@@ -63,6 +68,106 @@ test("custom executable and arguments override a profile", async () => {
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("Python unittest settings supply discovery arguments only when testArgs are empty", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "test-freshness-"));
+  try {
+    const result = await resolveTestRun({
+      language: "python",
+      workspaceRoot: root,
+      testArgs: [],
+      unittestArgs: ["-v", "-s", ".", "-p", "*test*.py"],
+      platform: "linux",
+    });
+    assert.deepEqual(result.args, [
+      "-m",
+      "unittest",
+      "discover",
+      "-v",
+      "-s",
+      ".",
+      "-p",
+      "*test*.py",
+    ]);
+
+    const explicitArgs = await resolveTestRun({
+      language: "python",
+      workspaceRoot: root,
+      testArgs: ["-m", "pytest"],
+      unittestArgs: ["-v", "-s", "."],
+      platform: "linux",
+    });
+    assert.deepEqual(explicitArgs.args, ["-m", "pytest"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Python unittest settings do not affect other language profiles", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "test-freshness-"));
+  try {
+    const result = await resolveTestRun({
+      language: "javascript",
+      workspaceRoot: root,
+      testArgs: [],
+      unittestArgs: ["-v", "-s", "."],
+      platform: "linux",
+    });
+    assert.deepEqual(result.args, ["--test"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Python cwd is a fallback and extension cwd takes precedence", () => {
+  const root = path.resolve("/workspace");
+  assert.equal(
+    resolveTestCwd({
+      workspaceRoot: root,
+      language: "python",
+      testCwd: "",
+      pythonCwd: "python-tests",
+    }),
+    path.join(root, "python-tests"),
+  );
+  assert.equal(
+    resolveTestCwd({
+      workspaceRoot: root,
+      language: "python",
+      testCwd: "custom-tests",
+      pythonCwd: "python-tests",
+    }),
+    path.join(root, "custom-tests"),
+  );
+  assert.equal(
+    resolveTestCwd({
+      workspaceRoot: root,
+      language: "javascript",
+      testCwd: "",
+      pythonCwd: "python-tests",
+    }),
+    root,
+  );
+  assert.equal(
+    resolveTestCwd({
+      workspaceRoot: root,
+      language: "python",
+      testCwd: "${workspaceFolder}",
+      pythonCwd: "",
+    }),
+    root,
+  );
+});
+
+test("missing bare Python launchers have platform-aware alternatives", () => {
+  assert.equal(getPythonFallbackExecutable("python", "linux"), "python3");
+  assert.equal(getPythonFallbackExecutable("python3", "win32"), "python");
+  assert.equal(
+    getPythonFallbackExecutable("/venv/bin/python", "linux"),
+    "",
+  );
+  assert.equal(getPythonFallbackExecutable("node", "linux"), "");
 });
 
 test("auto detection recognizes supported workspace manifests", async () => {

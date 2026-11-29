@@ -17,11 +17,14 @@
 "use strict";
 
 const { spawn } = require("node:child_process");
-const path = require("node:path");
 const vscode = require("vscode");
 const { TestFreshness } = require("./state");
 const { WorkspaceSnapshotCache } = require("./snapshot");
-const { resolveTestRun } = require("./runner");
+const {
+  getPythonFallbackExecutable,
+  resolveTestCwd,
+  resolveTestRun,
+} = require("./runner");
 
 let runningProcess;
 const savedRunStorageKey = "pythonTestFreshness.lastRun";
@@ -54,11 +57,11 @@ function activate(context) {
         "The latest full test run failed. Click to run it again.",
       ],
       stale: [
-        "$(warning) Python tests: out of date",
+        `$(warning) ${testLanguageLabel}: out of date`,
         "Workspace contents differ from the snapshot tested. Click to rerun.",
       ],
       checkFailed: [
-        "$(warning) Python tests: unable to verify",
+        `$(warning) ${testLanguageLabel}: unable to verify`,
         "Could not compare workspace contents with the tested snapshot.",
       ],
     };
@@ -164,7 +167,7 @@ function activate(context) {
       async () => {
         if (runningProcess) {
           vscode.window.showInformationMessage(
-            "The Python test suite is already running.",
+            "A test suite is already running.",
           );
           return;
         }
@@ -172,7 +175,7 @@ function activate(context) {
         const folder = vscode.workspace.workspaceFolders?.[0];
         if (!folder) {
           vscode.window.showErrorMessage(
-            "Open a workspace folder before running Python tests.",
+            "Open a workspace folder before running tests.",
           );
           return;
         }
@@ -200,6 +203,7 @@ function activate(context) {
           vscode.window.showErrorMessage(message);
           return;
         }
+        const unittestArgs = pythonSettings.get("testing.unittestArgs", []);
         const configuredCwd = config.get("testCwd", "");
         if (typeof configuredCwd !== "string") {
           const message = "pythonTestFreshness.testCwd must be a string.";
@@ -207,10 +211,6 @@ function activate(context) {
           vscode.window.showErrorMessage(message);
           return;
         }
-        const cwd =
-          configuredCwd.trim()
-            ? path.resolve(folder.uri.fsPath, configuredCwd)
-            : folder.uri.fsPath;
         let testRun;
         try {
           testRun = await resolveTestRun({
@@ -223,6 +223,7 @@ function activate(context) {
             pythonInterpreter:
               typeof interpreter === "string" ? interpreter.trim() : "",
             testArgs: configuredArgs,
+            unittestArgs,
             platform: process.platform,
           });
         } catch (error) {
@@ -231,6 +232,34 @@ function activate(context) {
           vscode.window.showErrorMessage(message);
           return;
         }
+        if (
+          testRun.language === "python" &&
+          configuredArgs.length === 0 &&
+          (!Array.isArray(unittestArgs) ||
+            unittestArgs.some((arg) => typeof arg !== "string"))
+        ) {
+          const message =
+            "python.testing.unittestArgs must be an array of strings.";
+          output.appendLine(message);
+          vscode.window.showErrorMessage(message);
+          return;
+        }
+        let pythonCwd = "";
+        if (testRun.language === "python" && !configuredCwd.trim()) {
+          pythonCwd = pythonSettings.get("testing.cwd", "");
+          if (typeof pythonCwd !== "string") {
+            const message = "python.testing.cwd must be a string.";
+            output.appendLine(message);
+            vscode.window.showErrorMessage(message);
+            return;
+          }
+        }
+        const cwd = resolveTestCwd({
+          workspaceRoot: folder.uri.fsPath,
+          language: testRun.language,
+          testCwd: configuredCwd,
+          pythonCwd,
+        });
         const executable = testRun.executable;
         const args = testRun.args;
         testLanguageLabel = testRun.label;
@@ -259,31 +288,72 @@ function activate(context) {
         let passed;
         try {
           passed = await new Promise((resolve) => {
-            let child;
-            try {
-              child = spawn(executable, args, { cwd, shell: false });
-            } catch (error) {
-              failedToStart = true;
-              output.appendLine(`\nUnable to start tests: ${error.message}`);
-              vscode.window.showErrorMessage(
-                `Could not start Python tests: ${error.message}`,
-              );
-              resolve(false);
-              return;
-            }
-            runningProcess = child;
+            const fallbackExecutable =
+              testRun.language === "python"
+                ? getPythonFallbackExecutable(executable, process.platform)
+                : "";
+            const startProcess = (command) => {
+              let child;
+              try {
+                child = spawn(command, args, { cwd, shell: false });
+              } catch (error) {
+                if (
+                  error.code === "ENOENT" &&
+                  command === executable &&
+                  fallbackExecutable
+                ) {
+                  output.appendLine(
+                    `\nUnable to start ${executable}; retrying with ${fallbackExecutable}.`,
+                  );
+                  startProcess(fallbackExecutable);
+                  return;
+                }
+                failedToStart = true;
+                output.appendLine(`\nUnable to start tests: ${error.message}`);
+                vscode.window.showErrorMessage(
+                  `Could not start ${testRun.label} tests: ${error.message}`,
+                );
+                resolve(false);
+                return;
+              }
+              runningProcess = child;
+              let retrying = false;
+              let settled = false;
 
-            child.stdout.on("data", (chunk) => output.append(chunk.toString()));
-            child.stderr.on("data", (chunk) => output.append(chunk.toString()));
-            child.once("error", (error) => {
-              failedToStart = true;
-              output.appendLine(`\nUnable to start tests: ${error.message}`);
-              vscode.window.showErrorMessage(
-                `Could not start Python tests: ${error.message}`,
-              );
-              resolve(false);
-            });
-            child.once("close", (code) => resolve(code === 0));
+              child.stdout.on("data", (chunk) => output.append(chunk.toString()));
+              child.stderr.on("data", (chunk) => output.append(chunk.toString()));
+              child.once("error", (error) => {
+                if (
+                  error.code === "ENOENT" &&
+                  command === executable &&
+                  fallbackExecutable
+                ) {
+                  retrying = true;
+                  output.appendLine(
+                    `\n${executable} was not found; retrying with ${fallbackExecutable}.`,
+                  );
+                  startProcess(fallbackExecutable);
+                  return;
+                }
+                if (settled) {
+                  return;
+                }
+                settled = true;
+                failedToStart = true;
+                output.appendLine(`\nUnable to start tests: ${error.message}`);
+                vscode.window.showErrorMessage(
+                  `Could not start ${testRun.label} tests: ${error.message}`,
+                );
+                resolve(false);
+              });
+              child.once("close", (code) => {
+                if (!retrying && !settled) {
+                  settled = true;
+                  resolve(code === 0);
+                }
+              });
+            };
+            startProcess(executable);
           });
         } catch (error) {
           failedToStart = true;
@@ -308,12 +378,14 @@ function activate(context) {
         } catch (error) {
           output.appendLine(`Unable to save test result: ${error.message}`);
           vscode.window.showErrorMessage(
-            `Could not save the Python test result: ${error.message}`,
+            `Could not save the ${testRun.label} test result: ${error.message}`,
           );
         }
         if (!failedToStart) {
           vscode.window.showInformationMessage(
-            passed ? "Python tests passed." : "Python tests failed.",
+            passed
+              ? `${testRun.label} tests passed.`
+              : `${testRun.label} tests failed.`,
           );
         }
       },

@@ -1,0 +1,67 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+jobs:
+  release:
+    runs-on: docker
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Test
+        run: npm test
+
+      - name: Package extension
+        run: npx --yes @vscode/vsce package
+
+      - name: Create tag and release
+        env:
+          CODEBERG_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          VERSION="$(node -p 'require("./package.json").version')"
+          VSIX="$(node -p 'require("./package.json").name + "-" + require("./package.json").version + ".vsix"')"
+
+          if git rev-parse --verify --quiet "refs/tags/$VERSION" >/dev/null; then
+            echo "Tag $VERSION already exists." >&2
+            exit 1
+          fi
+
+          PREVIOUS_TAG="$(git tag --list --sort=-v:refname | awk -v current="$VERSION" '$0 != current { print; exit }')"
+          if [ -n "$PREVIOUS_TAG" ]; then
+            NOTES="**Full Changelog**: https://codeberg.org/Fabsgb/vscode-test-freshness/compare/${PREVIOUS_TAG}...${VERSION}"
+          else
+            NOTES="**Full Changelog**: https://codeberg.org/Fabsgb/vscode-test-freshness/commits/${VERSION}"
+          fi
+
+          API_URL="https://codeberg.org/api/v1/repos/Fabsgb/vscode-test-freshness"
+          RELEASE="$(node -e 'console.log(JSON.stringify({
+            tag_name: process.argv[1],
+            name: process.argv[1],
+            body: process.argv[2],
+            target_commitish: process.argv[3]
+          }))' "$VERSION" "$NOTES" "$(git rev-parse HEAD)")"
+          RESPONSE="$(curl --fail-with-body --silent --show-error \
+            --request POST \
+            --header "Authorization: token $CODEBERG_TOKEN" \
+            --header "Content-Type: application/json" \
+            --data "$RELEASE" \
+            "$API_URL/releases")"
+          RELEASE_ID="$(printf '%s' "$RESPONSE" | node -pe 'JSON.parse(require("fs").readFileSync(0, "utf8")).id')"
+
+          curl --fail-with-body --silent --show-error \
+            --request POST \
+            --header "Authorization: token $CODEBERG_TOKEN" \
+            --header "Content-Type: application/octet-stream" \
+            --data-binary "@$VSIX" \
+            "$API_URL/releases/$RELEASE_ID/assets?name=$VSIX"

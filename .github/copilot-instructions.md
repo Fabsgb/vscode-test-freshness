@@ -2,35 +2,31 @@
 
 ## Commands
 
-- Run the complete Node.js unit test suite: `npm test`
-- Run one test file: `node --test test/state.test.js` or `node --test test/snapshot.test.js`
-- Run the extension: open this repository in VS Code and press F5; `.vscode/launch.json` starts an Extension Development Host using `--extensionDevelopmentPath=${workspaceFolder}`.
-- Run the configured tests through VS Code: open the Command Palette and run `Tests: Run All and Update Freshness`, or click the status bar item.
-- Default Python test command: `python3 -m unittest discover -s ./tests -p 'test_*.py'`
-- Supported language profiles: Python, JavaScript/TypeScript, Go, and Rust.
+- Run all unit tests: `npm test`
+- Run one test file: `node --test test/state.test.js`, `node --test test/snapshot.test.js`, or `node --test test/runner.test.js`
+- Run the extension in VS Code: press F5. `.vscode/launch.json` opens an Extension Development Host with this extension loaded and the repository's parent directory as its workspace.
+- Package a release: `npx @vscode/vsce package` (Node.js 22+).
 
-There is no package dependency install, build, packaging, or lint script. The implementation uses VS Code APIs and Node.js built-ins only.
+There are no npm dependencies, compile/build step, or lint script. Unit tests use Node's built-in `node:test` and `node:assert/strict`.
 
 ## Architecture
 
 - `extension.js` is the VS Code extension entry point from `package.json#main`.
-  - `activate()` creates the status bar item, output channel, file/watcher subscriptions, snapshot polling, and the `pythonTestFreshness.runTests` command.
-  - `runTests` resolves the interpreter and test working directory from VS Code settings, captures a snapshot before spawning Python, streams test output, and captures another snapshot after the process closes.
-  - Python execution is a direct `spawn()` with `shell: false`; at most one test process is allowed at a time.
-- `state.js` owns the freshness state machine. `TestFreshness.start()` and `finish()` compare the tested snapshot with subsequent snapshots; `update()` distinguishes a running change from a stale result and restores `current` or `failed` if the tested contents are restored.
-- `snapshot.js` creates a deterministic SHA-256 workspace snapshot. It recursively reads files across all workspace roots, includes unsaved VS Code document contents supplied by the extension, and combines relative paths with a per-root index.
-- `runner.js` detects supported workspace types and resolves each language's standard executable and test arguments.
-- `test/state.test.js` and `test/snapshot.test.js` test state transitions and snapshot behavior with Node's built-in `node:test` runner.
+  - Activation wires the status bar, output channel, single `pythonTestFreshness.runTests` command, filesystem watchers, and periodic snapshot reconciliation. The status-bar item invokes the same run command.
+  - A run resolves a configured test profile, snapshots all open workspace roots, then starts one child process with `spawn()` and `shell: false`. Output is streamed to the output channel, and the workspace is snapshotted again after the process closes. The latest result and snapshot are saved with `workspaceState`.
+  - Dirty file-backed editor documents are passed into snapshot calculation so unsaved edits affect freshness. Watcher events are debounced; a reconciliation also runs at activation and once per minute.
+- `runner.js` chooses the automatic profile in this order: `package.json` (JavaScript/TypeScript), `go.mod`, `Cargo.toml`, then Python markers (`tests`, `pyproject.toml`, or `requirements.txt`); if none match it defaults to Python. Each profile supplies its standard executable and arguments, which non-empty `testArgs` can override.
+- `snapshot.js` keeps a serialized cache of file metadata and SHA-256 content hashes. It produces a deterministic hash from sorted normalized relative paths and content hashes, combines multiple workspace roots, includes dirty buffers, and excludes the built-in generated/dependency directory set.
+- `state.js` implements the freshness state machine. `start()` records the tested snapshot, `update()` responds to workspace changes, and `finish()` compares the final snapshot with the tested one. If the tested contents are restored, the state returns to the corresponding `current` or `failed` result.
+- `test/state.test.js`, `test/snapshot.test.js`, and `test/runner.test.js` cover the state transitions, snapshot/cache behavior, and runner selection.
 
-The extension's status states are `notRun`, `running`, `changedDuringRun`, `current`, `failed`, `stale`, and `checkFailed`; keep these names and their UI labels in `extension.js` aligned with `TestFreshness`.
+The state names are `notRun`, `running`, `changedDuringRun`, `current`, `failed`, `stale`, and `checkFailed`; keep status-bar labels and behavior in `extension.js` aligned with `TestFreshness`.
 
 ## Repository conventions
 
-- Use CommonJS (`require`) and `"use strict"`; target the VS Code 1.85 API and Node.js built-ins.
-- Add tests with `node:test` and `node:assert/strict`, using temporary directories for filesystem behavior.
-- Preserve dirty VS Code buffers in snapshot checks: the extension passes unsaved file documents to `createWorkspaceSnapshot()` rather than relying only on disk contents.
-- Snapshot generation must be deterministic: sort files by normalized relative path and hash path/content pairs.
-- Keep generated/dependency directories out of snapshots. The shared ignore set in `snapshot.js` currently includes `.git`, `.venv`, `venv`, `__pycache__`, `.pytest_cache`, and `node_modules`; update snapshot traversal and unsaved-document filtering together if that set changes.
-- Snapshot checks may run concurrently; `extension.js` serializes overlapping checks with `checkingSnapshot`/`checkQueued`, and the text and file watcher changes are debounced by 250 ms before checking.
-- Test configuration belongs in `package.json` under `pythonTestFreshness`; interpreter resolution is configured Python path, then `python.defaultInterpreterPath`, then platform fallback (`python` on Windows, `python3` elsewhere).
-- Preserve the AGPL source headers on JavaScript files unless the repository licensing policy changes.
+- Use CommonJS (`require`) and `"use strict"`; `package.json` targets VS Code 1.85+.
+- Keep command IDs and activation events aligned between `package.json` and `extension.js`; currently the status-bar item and the contributed command both run `pythonTestFreshness.runTests`.
+- The contributed settings live under `pythonTestFreshness` in `package.json`. Python executable selection is `testExecutable`, then `pythonPath`, then `python.defaultInterpreterPath`, then `python3` on Unix-like systems or `python` on Windows. If a bare `python` command is missing on Unix, retry with `python3`; do not rewrite explicit paths. Do not use Python settings to configure other language profiles.
+- Empty `testArgs` uses the selected profile defaults, except Python runs can use `python.testing.unittestArgs`; an explicit extension `testArgs` takes precedence. Empty `testCwd` uses `python.testing.cwd` for Python when set, otherwise the first workspace folder. `testCwd` expands `${workspaceFolder}` and `${workspaceFolderBasename}`. Python settings do not apply to other profiles.
+- Keep the ignored-directory rules consistent for disk traversal, watcher updates, and dirty-document snapshots. Snapshot-cache operations must remain serialized and output deterministic.
+- Preserve the AGPL source headers on JavaScript files.
