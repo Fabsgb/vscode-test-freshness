@@ -4,6 +4,7 @@
   "description": "Shows whether Python, JavaScript, Go, or Rust test results are current for this workspace.",
   "version": "0.1.1",
   "publisher": "Fabsgb",
+  "icon": "icon.png",
   "license": "AGPL-3.0-only",
   "repository": {
     "url": "https://github.com/Fabsgb/vscode-test-freshness.git"
