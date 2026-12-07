@@ -60,8 +60,7 @@ function formatChangelog(releases) {
   ].join("\n");
 }
 
-function generateChangelog() {
-  const { version } = require("../package.json");
+function generateChangelog(version = require("../package.json").version) {
   const tags = git("tag", "--list", "--sort=version:refname")
     .split("\n")
     .filter(Boolean);
@@ -91,7 +90,7 @@ function generateChangelog() {
 }
 
 if (require.main === module) {
-  generateChangelog();
+  generateChangelog(process.argv[2]);
 }
 
 module.exports = { formatChangelog };

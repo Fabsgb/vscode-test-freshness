@@ -32,7 +32,11 @@ jobs:
           set -euo pipefail
 
           VERSION="$(node -p 'require("./package.json").version')"
-          node scripts/generate-changelog.js
+          if [ "$GITHUB_REF" = "refs/heads/dev" ]; then
+            VERSION="${VERSION}-dev.$(git rev-parse --short=7 HEAD).$(date -u +%Y%m%d%H%M%S%N)"
+          fi
+          echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          node scripts/generate-changelog.js "$VERSION"
 
           git config user.name "Forgejo Actions"
           git config user.email "forgejo-actions@noreply.codeberg.org"
@@ -49,10 +53,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          VERSION="$(node -p 'require("./package.json").version')"
-          if [ "$GITHUB_REF" = "refs/heads/dev" ]; then
-            VERSION="${VERSION}-dev.$(git rev-parse --short=7 HEAD).$(date -u +%Y%m%d%H%M%S%N)"
-          fi
+          VERSION="$RELEASE_VERSION"
           node -e 'const fs = require("node:fs"); const packageJson = require("./package.json"); packageJson.version = process.argv[1]; fs.writeFileSync("package.json", `${JSON.stringify(packageJson, null, 2)}\n`);' "$VERSION"
           npx --yes @vscode/vsce package
 
@@ -62,11 +63,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          VERSION="$(node -p 'require("./package.json").version')"
+          VERSION="$RELEASE_VERSION"
           if [ "$GITHUB_REF" = "refs/heads/dev" ]; then
-            if [[ "$VERSION" != *-dev.* ]]; then
-              VERSION="${VERSION}-dev.$(git rev-parse --short=7 HEAD).$(date -u +%Y%m%d%H%M%S%N)"
-            fi
             IS_PRERELEASE=true
           else
             IS_PRERELEASE=false
