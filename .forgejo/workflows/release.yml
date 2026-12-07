@@ -4,14 +4,13 @@ on:
   push:
     branches:
       - main
-      - dev
     paths-ignore:
       - CHANGELOG.md
   workflow_dispatch:
 
 jobs:
   release:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev')
     runs-on: codeberg-medium
     steps:
       - name: Check out repository
@@ -52,7 +51,7 @@ jobs:
 
           VERSION="$(node -p 'require("./package.json").version')"
           if [ "$GITHUB_REF" = "refs/heads/dev" ]; then
-            VERSION="${VERSION}-dev.$(git rev-parse --short=7 HEAD)"
+            VERSION="${VERSION}-dev.$(git rev-parse --short=7 HEAD).$(date -u +%Y%m%d%H%M%S%N)"
           fi
           node -e 'const fs = require("node:fs"); const packageJson = require("./package.json"); packageJson.version = process.argv[1]; fs.writeFileSync("package.json", `${JSON.stringify(packageJson, null, 2)}\n`);' "$VERSION"
           npx --yes @vscode/vsce package
@@ -66,7 +65,7 @@ jobs:
           VERSION="$(node -p 'require("./package.json").version')"
           if [ "$GITHUB_REF" = "refs/heads/dev" ]; then
             if [[ "$VERSION" != *-dev.* ]]; then
-              VERSION="${VERSION}-dev.$(git rev-parse --short=7 HEAD)"
+              VERSION="${VERSION}-dev.$(git rev-parse --short=7 HEAD).$(date -u +%Y%m%d%H%M%S%N)"
             fi
             IS_PRERELEASE=true
           else
