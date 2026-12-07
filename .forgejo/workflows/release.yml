@@ -1,16 +1,24 @@
 name: Release
 
 on:
+  push:
+    branches:
+      - main
+      - dev
+    paths-ignore:
+      - CHANGELOG.md
   workflow_dispatch:
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
     runs-on: codeberg-medium
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -20,8 +28,34 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Generate and commit changelog
+        run: |
+          set -euo pipefail
+
+          VERSION="$(node -p 'require("./package.json").version')"
+          node scripts/generate-changelog.js
+
+          git config user.name "Forgejo Actions"
+          git config user.email "forgejo-actions@noreply.codeberg.org"
+          git add CHANGELOG.md
+          git commit -m "chore(release): update changelog for $VERSION"
+          BRANCH="$(git branch --show-current)"
+          if [ -z "$BRANCH" ]; then
+            echo "Release workflow must run from a branch." >&2
+            exit 1
+          fi
+          git push origin "HEAD:refs/heads/$BRANCH"
+
       - name: Package extension
-        run: npx --yes @vscode/vsce package
+        run: |
+          set -euo pipefail
+
+          VERSION="$(node -p 'require("./package.json").version')"
+          if [ "$GITHUB_REF" = "refs/heads/dev" ]; then
+            VERSION="${VERSION}-dev.$(git rev-parse --short=7 HEAD)"
+          fi
+          node -e 'const fs = require("node:fs"); const packageJson = require("./package.json"); packageJson.version = process.argv[1]; fs.writeFileSync("package.json", `${JSON.stringify(packageJson, null, 2)}\n`);' "$VERSION"
+          npx --yes @vscode/vsce package
 
       - name: Create tag and release
         env:
@@ -30,12 +64,15 @@ jobs:
           set -euo pipefail
 
           VERSION="$(node -p 'require("./package.json").version')"
-          VSIX="$(node -p 'require("./package.json").name + "-" + require("./package.json").version + ".vsix"')"
-
-          if git rev-parse --verify --quiet "refs/tags/$VERSION" >/dev/null; then
-            echo "Tag $VERSION already exists." >&2
-            exit 1
+          if [ "$GITHUB_REF" = "refs/heads/dev" ]; then
+            if [[ "$VERSION" != *-dev.* ]]; then
+              VERSION="${VERSION}-dev.$(git rev-parse --short=7 HEAD)"
+            fi
+            IS_PRERELEASE=true
+          else
+            IS_PRERELEASE=false
           fi
+          VSIX="$(node -p 'require("./package.json").name')-$VERSION.vsix"
 
           PREVIOUS_TAG="$(git tag --list --sort=-v:refname | awk -v current="$VERSION" '$0 != current { print; exit }')"
           if [ -n "$PREVIOUS_TAG" ]; then
@@ -49,8 +86,9 @@ jobs:
             tag_name: process.argv[1],
             name: process.argv[1],
             body: process.argv[2],
-            target_commitish: process.argv[3]
-          }))' "$VERSION" "$NOTES" "$(git rev-parse HEAD)")"
+            target_commitish: process.argv[3],
+            prerelease: process.argv[4] === "true"
+          }))' "$VERSION" "$NOTES" "$(git rev-parse HEAD)" "$IS_PRERELEASE")"
           RESPONSE="$(curl --fail-with-body --silent --show-error \
             --request POST \
             --header "Authorization: token $CODEBERG_TOKEN" \

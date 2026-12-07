@@ -70,6 +70,70 @@ test("custom executable and arguments override a profile", async () => {
   }
 });
 
+test("JavaScript runs a package test script with its selected package manager", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "test-freshness-"));
+  try {
+    await writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({
+        packageManager: "pnpm@9.0.0",
+        scripts: { test: "vitest run" },
+      }),
+    );
+    await writeFile(path.join(root, "package-lock.json"), "{}");
+
+    const result = await resolveTestRun({
+      language: "javascript",
+      workspaceRoot: root,
+      testArgs: [],
+      testExecutable: "",
+      platform: "linux",
+    });
+
+    assert.equal(result.executable, "pnpm");
+    assert.deepEqual(result.args, ["test"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("JavaScript detects package managers from lockfiles and falls back without a test script", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "test-freshness-"));
+  try {
+    await writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({ scripts: { test: "jest" } }),
+    );
+    await writeFile(path.join(root, "bun.lock"), "");
+
+    const bunResult = await resolveTestRun({
+      language: "javascript",
+      workspaceRoot: root,
+      testArgs: [],
+      testExecutable: "",
+      platform: "linux",
+    });
+    assert.equal(bunResult.executable, "bun");
+    assert.deepEqual(bunResult.args, ["run", "test"]);
+
+    await writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({ scripts: { build: "tsc" } }),
+    );
+    const fallbackResult = await resolveTestRun({
+      language: "javascript",
+      workspaceRoot: root,
+      testArgs: [],
+      testExecutable: "",
+      platform: "linux",
+    });
+    assert.equal(fallbackResult.executable, "node");
+    assert.deepEqual(fallbackResult.args, ["--test"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("Python unittest settings supply discovery arguments only when testArgs are empty", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "test-freshness-"));
   try {

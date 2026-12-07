@@ -6,6 +6,8 @@ run still represents the current contents of your workspace.
 Source repositories: [GitHub](https://github.com/Fabsgb/vscode-test-freshness)
 and [Codeberg](https://codeberg.org/Fabsgb/vscode-test-freshness).
 
+See the [changelog](CHANGELOG.md) for release history.
+
 It provides a workspace status bar item that shows one of these states:
 
 | State | Meaning |
@@ -24,16 +26,28 @@ Go, and Rust:
 | Profile | Default command |
 | --- | --- |
 | Python | `python3 -m unittest discover -s ./tests -p 'test_*.py'` (Windows uses `python`) |
-| JavaScript/TypeScript | `node --test` |
+| JavaScript/TypeScript | Runs `package.json`'s `test` script when present; otherwise `node --test` |
 | Go | `go test ./...` |
 | Rust | `cargo test` |
 
-Run **Tests: Run All and Update Freshness** from the Command Palette or use the
-status bar item. Each run is compared with a deterministic snapshot of
+For JavaScript/TypeScript scripts, the package manager is selected from
+`package.json`'s `packageManager` field, then a recognized lockfile, and finally
+defaults to npm. The recognized managers are npm, pnpm, Yarn, and Bun.
+
+Run **Tests-Freshness: Run All and Update Freshness** or
+**Tests-Freshness: Cancel Current Run**
+from the Command Palette, or use the status bar item to run and click it again
+to cancel. Each run is compared with a deterministic snapshot of
 workspace files. Unsaved editor buffers are included, and common
 generated/dependency directories such as `.git`, `.venv`, `node_modules`,
 `target`, `build`, and `dist` are ignored. The latest result and snapshot are
 saved for the workspace and checked again when it opens.
+A canceled run retains the last completed test result.
+
+Use `pythonTestFreshness.snapshotExclude` to add workspace-relative glob
+patterns to the snapshot exclusions. Patterns support `*`, `**`, and `?`; for
+example, `["coverage/**", "**/*.generated.ts"]` excludes coverage output and
+generated TypeScript files.
 
 In a multi-root workspace, the test profile and working directory use the
 first workspace folder, while freshness snapshots include all workspace roots.
@@ -78,6 +92,7 @@ Open VS Code Settings and configure the `pythonTestFreshness` options:
 | `pythonTestFreshness.testArgs` | Override the default test arguments |
 | `pythonTestFreshness.testCwd` | Set the test working directory relative to the workspace root |
 | `pythonTestFreshness.pythonPath` | Set a Python executable explicitly |
+| `pythonTestFreshness.snapshotExclude` | Add glob patterns for files and directories to exclude from freshness snapshots |
 
 For Python runs, executable selection is `testExecutable`, then
 `pythonTestFreshness.pythonPath`, then `python.defaultInterpreterPath`, then

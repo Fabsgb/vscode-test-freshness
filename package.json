@@ -29,13 +29,18 @@
   "main": "./extension.js",
   "activationEvents": [
     "onStartupFinished",
-    "onCommand:pythonTestFreshness.runTests"
+    "onCommand:testFreshness.runTests",
+    "onCommand:testFreshness.cancelTests"
   ],
   "contributes": {
     "commands": [
       {
-        "command": "pythonTestFreshness.runTests",
-        "title": "Tests: Run All and Update Freshness"
+        "command": "testFreshness.runTests",
+        "title": "Tests-Freshness: Run All and Update Freshness"
+      },
+      {
+        "command": "testFreshness.cancelTests",
+        "title": "Tests-Freshness: Cancel Current Run"
       }
     ],
     "configuration": {
@@ -82,6 +87,14 @@
           "type": "string",
           "default": "",
           "description": "Working directory for tests. Supports ${workspaceFolder} and ${workspaceFolderBasename}; empty uses python.testing.cwd for Python runs when set, otherwise the workspace root."
+        },
+        "pythonTestFreshness.snapshotExclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Additional workspace-relative glob patterns excluded from freshness snapshots. Supports *, **, and ?."
         }
       }
     }

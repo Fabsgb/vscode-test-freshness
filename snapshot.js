@@ -55,20 +55,82 @@ function fileSignature(fileStat) {
   ].join(":");
 }
 
-async function listFiles(directory, relativeDirectory = "") {
+function compileExcludePatterns(patterns) {
+  if (
+    !Array.isArray(patterns) ||
+    patterns.some((pattern) => typeof pattern !== "string")
+  ) {
+    throw new TypeError("Snapshot exclusions must be an array of strings.");
+  }
+
+  return patterns
+    .map((pattern) => pattern.replaceAll("\\", "/").replace(/^\/+|\/+$/g, ""))
+    .filter(Boolean)
+    .map((pattern) => {
+      let source = "^";
+      for (let index = 0; index < pattern.length; index += 1) {
+        const character = pattern[index];
+        if (character === "*" && pattern[index + 1] === "*") {
+          if (pattern[index + 2] === "/") {
+            source += "(?:.*/)?";
+            index += 2;
+          } else {
+            source += ".*";
+            index += 1;
+          }
+        } else if (character === "*") {
+          source += "[^/]*";
+        } else if (character === "?") {
+          source += "[^/]";
+        } else {
+          source += /[.+^${}()|[\]\\]/.test(character)
+            ? `\\${character}`
+            : character;
+        }
+      }
+      return new RegExp(`${source}$`);
+    });
+}
+
+function matchesExcludedPath(relativePath, patterns) {
+  let candidate = relativePath.split(path.sep).join("/");
+  while (candidate) {
+    if (
+      patterns.some(
+        (pattern) =>
+          pattern.test(candidate) || pattern.test(`${candidate}/__entry__`),
+      )
+    ) {
+      return true;
+    }
+    const separator = candidate.lastIndexOf("/");
+    if (separator < 0) {
+      break;
+    }
+    candidate = candidate.slice(0, separator);
+  }
+  return false;
+}
+
+async function listFiles(
+  directory,
+  relativeDirectory = "",
+  isExcluded = () => false,
+) {
   const entries = await readdir(directory, { withFileTypes: true });
   const files = [];
 
   for (const entry of entries) {
-    if (entry.isDirectory() && ignoredDirectories.has(entry.name)) {
-      continue;
-    }
-
     const relativePath = path.join(relativeDirectory, entry.name);
     const absolutePath = path.join(directory, entry.name);
     if (entry.isDirectory()) {
-      files.push(...(await listFiles(absolutePath, relativePath)));
-    } else if (entry.isFile()) {
+      if (ignoredDirectories.has(entry.name) || isExcluded(relativePath)) {
+        continue;
+      }
+      files.push(
+        ...(await listFiles(absolutePath, relativePath, isExcluded)),
+      );
+    } else if (entry.isFile() && !isExcluded(relativePath)) {
       files.push({ absolutePath, relativePath });
     }
   }
@@ -77,12 +139,21 @@ async function listFiles(directory, relativeDirectory = "") {
 }
 
 class WorkspaceSnapshotCache {
-  constructor(workspaceRoots) {
+  constructor(workspaceRoots, excludedPaths = []) {
     this.roots = workspaceRoots.map((root) => path.resolve(root));
+    this.setExcludedPaths(excludedPaths);
     this.files = new Map();
     this.initialized = false;
     this.queue = Promise.resolve();
     this.cachedSnapshot = null;
+  }
+
+  setExcludedPaths(excludedPaths) {
+    this.excludedPaths = compileExcludePatterns(excludedPaths);
+  }
+
+  isExcluded(relativePath) {
+    return matchesExcludedPath(relativePath, this.excludedPaths);
   }
 
   enqueue(operation) {
@@ -105,7 +176,11 @@ class WorkspaceSnapshotCache {
     const seen = new Set();
     for (let rootIndex = 0; rootIndex < this.roots.length; rootIndex += 1) {
       const root = this.roots[rootIndex];
-      for (const file of await listFiles(root)) {
+      for (const file of await listFiles(
+        root,
+        "",
+        (relativePath) => this.isExcluded(relativePath),
+      )) {
         const key = this.snapshotPath(rootIndex, file.relativePath);
         seen.add(key);
         await this.updateFile(key, file.absolutePath, false);
@@ -146,6 +221,10 @@ class WorkspaceSnapshotCache {
       const keyPrefix = parts.length === 1 && parts[0] === ""
         ? `${rootIndex}/`
         : `${rootIndex}/${parts.join("/")}`;
+      if (this.isExcluded(relativePath)) {
+        this.removePath(keyPrefix);
+        continue;
+      }
 
       let fileStat;
       try {
@@ -159,7 +238,11 @@ class WorkspaceSnapshotCache {
       }
 
       if (fileStat.isDirectory()) {
-        const files = await listFiles(absolutePath, relativePath);
+        const files = await listFiles(
+          absolutePath,
+          relativePath,
+          (entryPath) => this.isExcluded(entryPath),
+        );
         const seen = new Set();
         for (const file of files) {
           const key = this.snapshotPath(rootIndex, file.relativePath);
@@ -231,7 +314,8 @@ class WorkspaceSnapshotCache {
           path.isAbsolute(relativePath) ||
           relativePath === ".." ||
           relativePath.startsWith(`..${path.sep}`) ||
-          parts.some((part) => ignoredDirectories.has(part))
+          parts.some((part) => ignoredDirectories.has(part)) ||
+          this.isExcluded(relativePath)
         ) {
           continue;
         }

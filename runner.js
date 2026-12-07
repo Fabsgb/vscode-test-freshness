@@ -16,7 +16,7 @@
  */
 "use strict";
 
-const { stat } = require("node:fs/promises");
+const { readFile, stat } = require("node:fs/promises");
 const path = require("node:path");
 
 const profiles = {
@@ -78,6 +78,59 @@ async function detectLanguage(workspaceRoot) {
   return "python";
 }
 
+async function resolveJavascriptRunner(workspaceRoot) {
+  let packageJson;
+  try {
+    packageJson = JSON.parse(
+      await readFile(path.join(workspaceRoot, "package.json"), "utf8"),
+    );
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return { executable: "node", args: ["--test"] };
+    }
+    if (error instanceof SyntaxError) {
+      throw new Error(`Could not parse package.json: ${error.message}`);
+    }
+    throw error;
+  }
+
+  if (!packageJson || typeof packageJson !== "object" || Array.isArray(packageJson)) {
+    throw new Error("package.json must contain a JSON object.");
+  }
+
+  if (
+    typeof packageJson.scripts?.test !== "string" ||
+    packageJson.scripts.test.trim() === ""
+  ) {
+    return { executable: "node", args: ["--test"] };
+  }
+
+  const declaredManager =
+    typeof packageJson.packageManager === "string"
+      ? packageJson.packageManager.match(/^(npm|pnpm|yarn|bun)(?:@|$)/)?.[1]
+      : null;
+  let manager = declaredManager;
+  if (!manager) {
+    if (await exists(path.join(workspaceRoot, "pnpm-lock.yaml"))) {
+      manager = "pnpm";
+    } else if (await exists(path.join(workspaceRoot, "yarn.lock"))) {
+      manager = "yarn";
+    } else if (
+      (await exists(path.join(workspaceRoot, "bun.lock"))) ||
+      (await exists(path.join(workspaceRoot, "bun.lockb")))
+    ) {
+      manager = "bun";
+    } else {
+      manager = "npm";
+    }
+  }
+
+  return {
+    executable: manager,
+    args: manager === "bun" ? ["run", "test"] : ["test"],
+  };
+}
+
 function resolveTestCwd(options) {
   const configuredCwd =
     options.testCwd.trim() ||
@@ -118,6 +171,10 @@ async function resolveTestRun(options) {
   const unittestArgs = Array.isArray(options.unittestArgs)
     ? options.unittestArgs
     : [];
+  const javascriptRunner =
+    language === "javascript" && !options.testExecutable
+      ? await resolveJavascriptRunner(options.workspaceRoot)
+      : { executable: "node", args: ["--test"] };
   const profileArgs =
     language === "python" && customArgs.length === 0 && unittestArgs.length > 0
       ? [
@@ -127,11 +184,16 @@ async function resolveTestRun(options) {
             ? unittestArgs
             : ["discover", ...unittestArgs]),
         ]
-      : profile.args;
+      : language === "javascript"
+        ? javascriptRunner.args
+        : profile.args;
   return {
     language,
     label: profile.label,
-    executable: profile.executable(options),
+    executable:
+      language === "javascript" && !options.testExecutable
+        ? javascriptRunner.executable
+        : profile.executable(options),
     args: customArgs.length > 0 ? customArgs : profileArgs,
   };
 }
@@ -139,6 +201,7 @@ async function resolveTestRun(options) {
 module.exports = {
   detectLanguage,
   getPythonFallbackExecutable,
+  resolveJavascriptRunner,
   resolveTestCwd,
   resolveTestRun,
 };

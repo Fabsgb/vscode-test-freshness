@@ -176,3 +176,62 @@ test("generated Python directories are excluded from disk and unsaved snapshots"
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("configured glob exclusions apply to disk, watcher updates, and dirty buffers", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "python-test-freshness-"));
+  try {
+    const sourceFile = path.join(root, "src", "example.generated.js");
+    const coverageFile = path.join(root, "coverage", "report.json");
+    await mkdir(path.dirname(sourceFile), { recursive: true });
+    await mkdir(path.dirname(coverageFile), { recursive: true });
+    await writeFile(sourceFile, "generated");
+    await writeFile(coverageFile, "report");
+
+    const cache = new WorkspaceSnapshotCache([root], [
+      "**/*.generated.js",
+      "coverage/**",
+    ]);
+    const original = await cache.snapshot();
+    await writeFile(sourceFile, "changed");
+    await cache.updatePath(sourceFile);
+    await writeFile(coverageFile, "updated");
+    await cache.updatePath(coverageFile);
+    assert.equal(await cache.snapshot(), original);
+
+    assert.equal(
+      await cache.snapshot([
+        { filePath: sourceFile, content: "unsaved" },
+        { filePath: path.join(root, "coverage", "new.json"), content: "unsaved" },
+      ]),
+      original,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("changing configured exclusions reconciles cached files", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "python-test-freshness-"));
+  try {
+    const generatedFile = path.join(root, "generated", "output.js");
+    await mkdir(path.dirname(generatedFile));
+    await writeFile(generatedFile, "generated");
+
+    const cache = new WorkspaceSnapshotCache([root]);
+    const includingGenerated = await cache.snapshot();
+    cache.setExcludedPaths(["generated/**"]);
+    await cache.reconcile();
+    const excludingGenerated = await cache.snapshot();
+    assert.notEqual(excludingGenerated, includingGenerated);
+
+    await writeFile(generatedFile, "updated");
+    await cache.reconcile();
+    assert.equal(await cache.snapshot(), excludingGenerated);
+
+    cache.setExcludedPaths([]);
+    await cache.reconcile();
+    assert.notEqual(await cache.snapshot(), excludingGenerated);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
