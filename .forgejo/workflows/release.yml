@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - dev
     paths-ignore:
       - CHANGELOG.md
   workflow_dispatch:
@@ -79,6 +80,7 @@ jobs:
           fi
 
           API_URL="https://codeberg.org/api/v1/repos/Fabsgb/vscode-test-freshness"
+
           RELEASE="$(node -e 'console.log(JSON.stringify({
             tag_name: process.argv[1],
             name: process.argv[1],

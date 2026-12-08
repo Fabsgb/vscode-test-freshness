@@ -110,8 +110,22 @@ function activate(context) {
       ],
     };
     const [text, tooltip] = labels[state];
-    status.text = text;
-    status.tooltip = tooltip;
+    if (runningProcess && cancellationRequested) {
+      status.text = `$(sync~spin) ${testLanguageLabel}: cancelling`;
+      status.tooltip = "Cancellation has been requested for the running test suite.";
+    } else if (runningProcess) {
+      status.text = `$(sync~spin) ${testLanguageLabel}: running`;
+      status.tooltip = "The full test suite is running. Click to cancel.";
+    } else {
+      status.text = text;
+      status.tooltip = tooltip;
+    }
+    status.command =
+      runningProcess ||
+      state === "running" ||
+      state === "changedDuringRun"
+        ? "testFreshness.cancelTests"
+        : "testFreshness.runTests";
   });
   freshness.setState("notRun");
   const savedRun = context.workspaceState.get(savedRunStorageKey);
@@ -201,9 +215,17 @@ function activate(context) {
       vscode.window.showInformationMessage("No test suite is running.");
       return;
     }
+    if (cancellationRequested) {
+      vscode.window.showInformationMessage("Test cancellation is already in progress.");
+      return;
+    }
 
     const processToCancel = runningProcess;
     cancellationRequested = true;
+    status.text = `$(sync~spin) ${testLanguageLabel}: cancelling`;
+    status.tooltip =
+      "Cancellation has been requested for the running test suite.";
+    status.command = "testFreshness.cancelTests";
     output.appendLine("\nCancellation requested for the running test suite.");
     try {
       await terminateTestProcess(processToCancel);
@@ -393,6 +415,22 @@ function activate(context) {
         output.show(true);
         cancellationRequested = false;
         freshness.start(runSnapshot);
+        status.command = "testFreshness.cancelTests";
+
+        const cancellationNotification = vscode.window.showInformationMessage(
+          `${testRun.label} tests are running.`,
+          "Cancel",
+        );
+        if (
+          cancellationNotification &&
+          typeof cancellationNotification.then === "function"
+        ) {
+          void cancellationNotification.then((selection) => {
+            if (selection === "Cancel") {
+              void cancelRunningTests();
+            }
+          });
+        }
 
         let failedToStart = false;
         let passed;
