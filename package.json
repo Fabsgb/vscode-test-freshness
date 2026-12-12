@@ -29,11 +29,16 @@
   "main": "./extension.js",
   "activationEvents": [
     "onStartupFinished",
+    "onCommand:pythonTestFreshness.runTests",
     "onCommand:testFreshness.runTests",
     "onCommand:testFreshness.cancelTests"
   ],
   "contributes": {
     "commands": [
+      {
+        "command": "pythonTestFreshness.runTests",
+        "title": "Test Freshness: Run All and Update Freshness"
+      },
       {
         "command": "testFreshness.runTests",
         "title": "Tests-Freshness: Run All and Update Freshness"

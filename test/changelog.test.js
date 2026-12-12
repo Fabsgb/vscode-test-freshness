@@ -17,8 +17,15 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const { mkdtemp, rm, writeFile } = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
 const { test } = require("node:test");
-const { formatChangelog } = require("../scripts/generate-changelog");
+const {
+  formatChangelog,
+  generateChangelog,
+} = require("../scripts/generate-changelog");
 
 test("formats commit messages under their release versions", () => {
   assert.equal(
@@ -51,4 +58,36 @@ test("handles a release with no commit messages", () => {
     formatChangelog([{ version: "0.2.0", messages: [] }]),
     /- No commits in this release\./,
   );
+});
+
+test("generates changelog content from tags and commits in a temporary repository", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "test-freshness-changelog-"));
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: root, encoding: "utf8" });
+
+  try {
+    git("init", "-q");
+    git("config", "user.name", "Test User");
+    git("config", "user.email", "test@example.com");
+
+    await writeFile(path.join(root, "README.md"), "initial\n");
+    git("add", "README.md");
+    git("commit", "-q", "-m", "Initial release");
+    git("tag", "0.1.0");
+
+    await writeFile(path.join(root, "README.md"), "updated\n");
+    git("add", "README.md");
+    git("commit", "-q", "-m", "Add a feature");
+
+    generateChangelog("0.2.0", root);
+
+    const fs = require("node:fs");
+    const changelog = fs.readFileSync(path.join(root, "CHANGELOG.md"), "utf8");
+    assert.match(changelog, /## 0\.2\.0/);
+    assert.match(changelog, /- Add a feature/);
+    assert.match(changelog, /## 0\.1\.0/);
+    assert.match(changelog, /- Initial release/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

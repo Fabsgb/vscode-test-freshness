@@ -553,6 +553,12 @@ function activate(context) {
         }
       },
     ),
+    vscode.commands.registerCommand(
+      "pythonTestFreshness.runTests",
+      async () => {
+        await vscode.commands.executeCommand("testFreshness.runTests");
+      },
+    ),
   );
 }
 

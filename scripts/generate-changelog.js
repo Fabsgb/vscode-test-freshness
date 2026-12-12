@@ -22,14 +22,17 @@ const path = require("node:path");
 
 const generatedCommitPrefix = "chore(release): update changelog for ";
 
-function git(...args) {
-  return execFileSync("git", args, { encoding: "utf8" }).trim();
+function git(repositoryRoot, ...args) {
+  return execFileSync("git", args, {
+    cwd: repositoryRoot,
+    encoding: "utf8",
+  }).trim();
 }
 
-function commitMessages(range) {
+function commitMessages(repositoryRoot, range) {
   const output = range
-    ? git("log", "--format=%B%x00", range)
-    : git("log", "--format=%B%x00");
+    ? git(repositoryRoot, "log", "--format=%B%x00", range)
+    : git(repositoryRoot, "log", "--format=%B%x00");
 
   return output
     .split("\0")
@@ -60,8 +63,11 @@ function formatChangelog(releases) {
   ].join("\n");
 }
 
-function generateChangelog(version = require("../package.json").version) {
-  const tags = git("tag", "--list", "--sort=version:refname")
+function generateChangelog(
+  version = require("../package.json").version,
+  repositoryRoot = path.join(__dirname, ".."),
+) {
+  const tags = git(repositoryRoot, "tag", "--list", "--sort=version:refname")
     .split("\n")
     .filter(Boolean);
 
@@ -74,17 +80,23 @@ function generateChangelog(version = require("../package.json").version) {
 
   for (const tag of tags) {
     const range = previousTag ? `${previousTag}..${tag}` : tag;
-    releases.unshift({ version: tag, messages: commitMessages(range) });
+    releases.unshift({
+      version: tag,
+      messages: commitMessages(repositoryRoot, range),
+    });
     previousTag = tag;
   }
 
   releases.unshift({
     version,
-    messages: commitMessages(previousTag ? `${previousTag}..HEAD` : undefined),
+    messages: commitMessages(
+      repositoryRoot,
+      previousTag ? `${previousTag}..HEAD` : undefined,
+    ),
   });
 
   fs.writeFileSync(
-    path.join(__dirname, "..", "CHANGELOG.md"),
+    path.join(repositoryRoot, "CHANGELOG.md"),
     formatChangelog(releases),
   );
 }
@@ -93,4 +105,4 @@ if (require.main === module) {
   generateChangelog(process.argv[2]);
 }
 
-module.exports = { formatChangelog };
+module.exports = { formatChangelog, generateChangelog };
