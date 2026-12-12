@@ -11,7 +11,7 @@ on:
 
 jobs:
   release:
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev')
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
     runs-on: codeberg-medium
     steps:
       - name: Check out repository
@@ -28,7 +28,7 @@ jobs:
       - name: Test
         run: npm test
 
-      - name: Generate and commit changelog
+      - name: Set release version
         run: |
           set -euo pipefail
 
@@ -37,6 +37,13 @@ jobs:
             VERSION="${VERSION}-dev.$(git rev-parse --short=7 HEAD).$(date -u +%Y%m%d%H%M%S%N)"
           fi
           echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Generate and commit changelog
+        if: github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+
+          VERSION="$RELEASE_VERSION"
           node scripts/generate-changelog.js "$VERSION"
 
           git config user.name "Forgejo Actions"
