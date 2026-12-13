@@ -16,8 +16,29 @@
  */
 "use strict";
 
-const { readFile, stat } = require("node:fs/promises");
+const { readdir, readFile, stat } = require("node:fs/promises");
 const path = require("node:path");
+
+const skippedDirectories = new Set([
+  ".git",
+  ".venv",
+  "venv",
+  "__pycache__",
+  ".pytest_cache",
+  ".tox",
+  ".nox",
+  ".hypothesis",
+  ".mypy_cache",
+  ".ruff_cache",
+  "htmlcov",
+  "coverage",
+  "target",
+  "build",
+  "dist",
+  ".next",
+  ".nuxt",
+  "node_modules",
+]);
 
 const profiles = {
   python: {
@@ -76,6 +97,43 @@ async function detectLanguage(workspaceRoot) {
     return "python";
   }
   return "python";
+}
+
+async function findTestProjects(workspaceRoot) {
+  const projects = [];
+  const visit = async (directory) => {
+    const entries = await readdir(directory, { withFileTypes: true });
+    const names = new Set(entries.map((entry) => entry.name));
+
+    if (names.has("package.json")) {
+      projects.push({ language: "javascript", root: directory });
+    }
+    if (names.has("go.mod")) {
+      projects.push({ language: "go", root: directory });
+    }
+    if (names.has("Cargo.toml")) {
+      projects.push({ language: "rust", root: directory });
+    }
+    if (
+      names.has("tests") ||
+      names.has("pyproject.toml") ||
+      names.has("requirements.txt")
+    ) {
+      projects.push({ language: "python", root: directory });
+    }
+
+    for (const entry of entries) {
+      if (entry.isDirectory() && !skippedDirectories.has(entry.name)) {
+        await visit(path.join(directory, entry.name));
+      }
+    }
+  };
+  await visit(workspaceRoot);
+  return projects.sort((left, right) =>
+    left.root === right.root
+      ? left.language.localeCompare(right.language)
+      : left.root.localeCompare(right.root),
+  );
 }
 
 async function resolveJavascriptRunner(workspaceRoot) {
@@ -198,10 +256,45 @@ async function resolveTestRun(options) {
   };
 }
 
+async function resolveTestRuns(options) {
+  const projects =
+    options.language && options.language !== "auto"
+      ? (await findTestProjects(options.workspaceRoot)).filter(
+          (project) => project.language === options.language,
+        )
+      : await findTestProjects(options.workspaceRoot);
+  const candidates =
+    projects.length > 0
+      ? projects
+      : [
+          {
+            language:
+              options.language && options.language !== "auto"
+                ? options.language
+                : "python",
+            root: options.workspaceRoot,
+          },
+        ];
+  const runs = [];
+  for (const project of candidates) {
+    runs.push(
+      await resolveTestRun({
+        ...options,
+        language: project.language,
+        workspaceRoot: project.root,
+      }),
+    );
+    runs[runs.length - 1].workspaceRoot = project.root;
+  }
+  return runs;
+}
+
 module.exports = {
   detectLanguage,
+  findTestProjects,
   getPythonFallbackExecutable,
   resolveJavascriptRunner,
   resolveTestCwd,
   resolveTestRun,
+  resolveTestRuns,
 };

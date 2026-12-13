@@ -17,13 +17,14 @@
 "use strict";
 
 const { spawn } = require("node:child_process");
+const path = require("node:path");
 const vscode = require("vscode");
 const { TestFreshness } = require("./state");
 const { WorkspaceSnapshotCache } = require("./snapshot");
 const {
   getPythonFallbackExecutable,
   resolveTestCwd,
-  resolveTestRun,
+  resolveTestRuns,
 } = require("./runner");
 
 let runningProcess;
@@ -183,7 +184,9 @@ function activate(context) {
       do {
         const paths = [...pendingPaths];
         pendingPaths.clear();
-        const shouldReconcile = reconcileQueued;
+        const shouldReconcile =
+          reconcileQueued ||
+          paths.some((filePath) => path.basename(filePath) === ".gitignore");
         reconcileQueued = false;
         try {
           if (shouldReconcile) {
@@ -212,6 +215,14 @@ function activate(context) {
   };
   const cancelRunningTests = async () => {
     if (!runningProcess) {
+      if (freshness.running) {
+        cancellationRequested = true;
+        status.text = `$(sync~spin) ${testLanguageLabel}: cancelling`;
+        status.tooltip =
+          "Cancellation has been requested for the remaining test suites.";
+        output.appendLine("\nCancellation requested for the remaining test suites.");
+        return;
+      }
       vscode.window.showInformationMessage("No test suite is running.");
       return;
     }
@@ -338,9 +349,9 @@ function activate(context) {
           vscode.window.showErrorMessage(message);
           return;
         }
-        let testRun;
+        let testRuns;
         try {
-          testRun = await resolveTestRun({
+          testRuns = await resolveTestRuns({
             language: testLanguage,
             workspaceRoot: folder.uri.fsPath,
             testExecutable:
@@ -354,13 +365,13 @@ function activate(context) {
             platform: process.platform,
           });
         } catch (error) {
-          const message = `Could not resolve the test runner: ${error.message}`;
+          const message = `Could not resolve the test runners: ${error.message}`;
           output.appendLine(message);
           vscode.window.showErrorMessage(message);
           return;
         }
         if (
-          testRun.language === "python" &&
+          testRuns.some((run) => run.language === "python") &&
           configuredArgs.length === 0 &&
           (!Array.isArray(unittestArgs) ||
             unittestArgs.some((arg) => typeof arg !== "string"))
@@ -372,7 +383,10 @@ function activate(context) {
           return;
         }
         let pythonCwd = "";
-        if (testRun.language === "python" && !configuredCwd.trim()) {
+        if (
+          testRuns.some((run) => run.language === "python") &&
+          !configuredCwd.trim()
+        ) {
           pythonCwd = pythonSettings.get("testing.cwd", "");
           if (typeof pythonCwd !== "string") {
             const message = "python.testing.cwd must be a string.";
@@ -381,15 +395,23 @@ function activate(context) {
             return;
           }
         }
-        const cwd = resolveTestCwd({
-          workspaceRoot: folder.uri.fsPath,
-          language: testRun.language,
-          testCwd: configuredCwd,
-          pythonCwd,
-        });
-        const executable = testRun.executable;
-        const args = testRun.args;
-        testLanguageLabel = testRun.label;
+        const testRunsWithCwd = testRuns.map((run) => ({
+          ...run,
+          cwd:
+            configuredCwd.trim() ||
+            (run.language === "python" && pythonCwd.trim())
+              ? resolveTestCwd({
+                  workspaceRoot: folder.uri.fsPath,
+                  language: run.language,
+                  testCwd: configuredCwd,
+                  pythonCwd: run.language === "python" ? pythonCwd : "",
+                })
+              : run.workspaceRoot,
+        }));
+        testLanguageLabel =
+          testRunsWithCwd.length > 1
+            ? "All tests"
+            : testRunsWithCwd[0].label;
         freshness.setState(freshness.state);
 
         let runSnapshot;
@@ -410,15 +432,21 @@ function activate(context) {
           result: freshness.result,
         };
         output.clear();
-        output.appendLine(`Running: ${executable} ${args.join(" ")}`);
-        output.appendLine(`Working directory: ${cwd}`);
+        output.appendLine(
+          `Running ${testRunsWithCwd.length} detected test suite${testRunsWithCwd.length === 1 ? "" : "s"}:`,
+        );
+        for (const testRun of testRunsWithCwd) {
+          output.appendLine(
+            `- ${testRun.label}: ${testRun.executable} ${testRun.args.join(" ")} (${testRun.cwd})`,
+          );
+        }
         output.show(true);
         cancellationRequested = false;
         freshness.start(runSnapshot);
         status.command = "testFreshness.cancelTests";
 
         const cancellationNotification = vscode.window.showInformationMessage(
-          `${testRun.label} tests are running.`,
+          `${testRunsWithCwd.length === 1 ? testRunsWithCwd[0].label : "All"} tests are running.`,
           "Cancel",
         );
         if (
@@ -433,40 +461,44 @@ function activate(context) {
         }
 
         let failedToStart = false;
-        let passed;
-        try {
-          passed = await new Promise((resolve) => {
+        let passed = true;
+        const runTestProcess = (testRun) =>
+          new Promise((resolve) => {
             const fallbackExecutable =
               testRun.language === "python"
-                ? getPythonFallbackExecutable(executable, process.platform)
+                ? getPythonFallbackExecutable(
+                    testRun.executable,
+                    process.platform,
+                  )
                 : "";
             const startProcess = (command) => {
               let child;
               try {
-                child = spawn(command, args, {
-                  cwd,
+                child = spawn(command, testRun.args, {
+                  cwd: testRun.cwd,
                   shell: false,
                   detached: process.platform !== "win32",
                 });
               } catch (error) {
                 if (
                   error.code === "ENOENT" &&
-                  command === executable &&
+                  command === testRun.executable &&
                   fallbackExecutable &&
                   !cancellationRequested
                 ) {
                   output.appendLine(
-                    `\nUnable to start ${executable}; retrying with ${fallbackExecutable}.`,
+                    `Unable to start ${testRun.executable}; retrying with ${fallbackExecutable}.`,
                   );
                   startProcess(fallbackExecutable);
                   return;
                 }
-                failedToStart = true;
-                output.appendLine(`\nUnable to start tests: ${error.message}`);
+                output.appendLine(
+                  `Unable to start ${testRun.label} tests: ${error.message}`,
+                );
                 vscode.window.showErrorMessage(
                   `Could not start ${testRun.label} tests: ${error.message}`,
                 );
-                resolve(false);
+                resolve({ passed: false, failedToStart: true });
                 return;
               }
               runningProcess = child;
@@ -478,13 +510,13 @@ function activate(context) {
               child.once("error", (error) => {
                 if (
                   error.code === "ENOENT" &&
-                  command === executable &&
+                  command === testRun.executable &&
                   fallbackExecutable &&
                   !cancellationRequested
                 ) {
                   retrying = true;
                   output.appendLine(
-                    `\n${executable} was not found; retrying with ${fallbackExecutable}.`,
+                    `${testRun.executable} was not found; retrying with ${fallbackExecutable}.`,
                   );
                   startProcess(fallbackExecutable);
                   return;
@@ -493,26 +525,42 @@ function activate(context) {
                   return;
                 }
                 settled = true;
-                failedToStart = true;
-                output.appendLine(`\nUnable to start tests: ${error.message}`);
+                if (runningProcess === child) {
+                  runningProcess = undefined;
+                }
+                output.appendLine(
+                  `Unable to start ${testRun.label} tests: ${error.message}`,
+                );
                 vscode.window.showErrorMessage(
                   `Could not start ${testRun.label} tests: ${error.message}`,
                 );
-                resolve(false);
+                resolve({ passed: false, failedToStart: true });
               });
               child.once("close", (code) => {
                 if (!retrying && !settled) {
                   settled = true;
-                  resolve(code === 0);
+                  if (runningProcess === child) {
+                    runningProcess = undefined;
+                  }
+                  resolve({ passed: code === 0, failedToStart: false });
                 }
               });
             };
-            startProcess(executable);
+            startProcess(testRun.executable);
           });
-        } catch (error) {
-          failedToStart = true;
-          passed = false;
-          output.appendLine(`Unable to start tests: ${error.message}`);
+
+        for (const testRun of testRunsWithCwd) {
+          if (cancellationRequested) {
+            break;
+          }
+          output.appendLine(`\nRunning ${testRun.label} tests...`);
+          const result = await runTestProcess(testRun);
+          if (!result.passed) {
+            passed = false;
+          }
+          if (result.failedToStart) {
+            failedToStart = true;
+          }
         }
 
         const wasCancelled = cancellationRequested;
@@ -529,7 +577,9 @@ function activate(context) {
           freshness.restore(previousRun.snapshot, previousRun.result);
           freshness.update(currentSnapshot);
           output.appendLine("Test run canceled; the previous result was retained.");
-          vscode.window.showInformationMessage(`${testRun.label} test run canceled.`);
+          vscode.window.showInformationMessage(
+            `${testLanguageLabel} test run canceled.`,
+          );
         } else {
           freshness.finish(passed && !failedToStart, currentSnapshot);
           try {
@@ -540,23 +590,17 @@ function activate(context) {
           } catch (error) {
             output.appendLine(`Unable to save test result: ${error.message}`);
             vscode.window.showErrorMessage(
-              `Could not save the ${testRun.label} test result: ${error.message}`,
+              `Could not save the ${testLanguageLabel} test result: ${error.message}`,
             );
           }
         }
         if (!wasCancelled && !failedToStart) {
           vscode.window.showInformationMessage(
             passed
-              ? `${testRun.label} tests passed.`
-              : `${testRun.label} tests failed.`,
+              ? `${testLanguageLabel} passed.`
+              : `${testLanguageLabel} failed.`,
           );
         }
-      },
-    ),
-    vscode.commands.registerCommand(
-      "pythonTestFreshness.runTests",
-      async () => {
-        await vscode.commands.executeCommand("testFreshness.runTests");
       },
     ),
   );

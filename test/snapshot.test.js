@@ -235,3 +235,83 @@ test("changing configured exclusions reconciles cached files", async () => {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("gitignore rules exclude ignored files from snapshots and watcher updates", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "python-test-freshness-"));
+  try {
+    const sourceFile = path.join(root, "source.js");
+    const ignoredFile = path.join(root, "output.tmp");
+    const nestedIgnoredFile = path.join(root, "nested", "debug.log");
+    await mkdir(path.dirname(nestedIgnoredFile), { recursive: true });
+    await writeFile(sourceFile, "source");
+    await writeFile(path.join(root, "keep.tmp"), "re-included");
+    await writeFile(
+      path.join(root, "nested", "root-only.txt"),
+      "nested file stays included",
+    );
+    await writeFile(
+      path.join(root, ".gitignore"),
+      "*.tmp\n!keep.tmp\nnested/*.log\n/root-only.txt\n/cache/\n",
+    );
+
+    const cache = new WorkspaceSnapshotCache([root]);
+    const original = await cache.snapshot();
+    assert.ok(cache.files.has("0/keep.tmp"));
+    assert.ok(cache.files.has("0/nested/root-only.txt"));
+
+    await writeFile(ignoredFile, "ignored");
+    await writeFile(nestedIgnoredFile, "ignored");
+    const rootOnlyIgnoredFile = path.join(root, "root-only.txt");
+    await writeFile(rootOnlyIgnoredFile, "ignored");
+    await cache.updatePath(ignoredFile);
+    await cache.updatePath(nestedIgnoredFile);
+    await cache.updatePath(rootOnlyIgnoredFile);
+    assert.equal(await cache.snapshot(), original);
+
+    assert.equal(
+      await cache.snapshot([
+        { filePath: ignoredFile, content: "dirty ignored content" },
+      ]),
+      original,
+    );
+
+    await writeFile(sourceFile, "changed");
+    await cache.updatePath(sourceFile);
+    assert.notEqual(await cache.snapshot(), original);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("nested gitignore rules are scoped to their directory and reload on reconcile", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "python-test-freshness-"));
+  try {
+    const nestedDirectory = path.join(root, "nested");
+    await mkdir(nestedDirectory);
+    const nestedFile = path.join(nestedDirectory, "keep.tmp");
+    await writeFile(nestedFile, "included");
+
+    const cache = new WorkspaceSnapshotCache([root]);
+    const including = await cache.snapshot();
+    assert.ok(cache.files.has("0/nested/keep.tmp"));
+
+    await writeFile(path.join(nestedDirectory, ".gitignore"), "*.tmp\n");
+    await cache.reconcile();
+    assert.notEqual(await cache.snapshot(), including);
+    assert.ok(!cache.files.has("0/nested/keep.tmp"));
+
+    const rootFile = path.join(root, "keep.tmp");
+    await writeFile(rootFile, "still included");
+    await cache.reconcile();
+    assert.ok(cache.files.has("0/keep.tmp"));
+    const withRootFile = await cache.snapshot();
+    assert.equal(
+      await cache.snapshot([
+        { filePath: nestedFile, content: "unsaved ignored content" },
+      ]),
+      withRootFile,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

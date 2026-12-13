@@ -112,25 +112,185 @@ function matchesExcludedPath(relativePath, patterns) {
   return false;
 }
 
+function globToRegExp(pattern) {
+  let source = "^";
+  for (let index = 0; index < pattern.length; index += 1) {
+    const character = pattern[index];
+    if (character === "*" && pattern[index + 1] === "*") {
+      if (pattern[index + 2] === "/") {
+        source += "(?:.*/)?";
+        index += 2;
+      } else {
+        source += ".*";
+        index += 1;
+      }
+    } else if (character === "*") {
+      source += "[^/]*";
+    } else if (character === "?") {
+      source += "[^/]";
+    } else if (character === "[" && pattern.indexOf("]", index + 1) !== -1) {
+      const end = pattern.indexOf("]", index + 1);
+      source += pattern.slice(index, end + 1);
+      index = end;
+    } else {
+      source += /[.+^${}()|[\]\\]/.test(character)
+        ? `\\${character}`
+        : character;
+    }
+  }
+  return new RegExp(`${source}$`);
+}
+
+function parseGitignore(contents, basePath) {
+  return contents
+    .split(/\r?\n/)
+    .flatMap((rawLine) => {
+      if (!rawLine || /^\s*$/.test(rawLine)) {
+        return [];
+      }
+      let pattern = rawLine.replace(/(?<!\\)\s+$/, "");
+      if (!pattern) {
+        return [];
+      }
+      if (pattern.startsWith("\\#") || pattern.startsWith("\\!")) {
+        pattern = pattern.slice(1);
+      } else if (pattern.startsWith("#")) {
+        return [];
+      }
+
+      const negated = pattern.startsWith("!");
+      if (negated) {
+        pattern = pattern.slice(1);
+      }
+      if (!pattern) {
+        return [];
+      }
+
+      const directoryOnly = pattern.endsWith("/");
+      const anchored = pattern.startsWith("/");
+      pattern = pattern.replace(/^\/+/, "").replace(/\/+$/, "");
+      if (!pattern) {
+        return [];
+      }
+      const hasSlash = pattern.includes("/");
+      return [
+        {
+          basePath,
+          anchored,
+          directoryOnly,
+          hasSlash,
+          negated,
+          pattern: globToRegExp(pattern),
+        },
+      ];
+    });
+}
+
+function gitignoreRuleMatches(relativePath, rule, isDirectory) {
+  let candidate = relativePath;
+  let candidateIsDirectory = isDirectory;
+  while (candidate && candidate !== ".") {
+    if (rule.basePath) {
+      if (!candidate.startsWith(`${rule.basePath}/`)) {
+        if (candidate !== rule.basePath) {
+          return false;
+        }
+        candidate = ".";
+      } else {
+        candidate = candidate.slice(rule.basePath.length + 1);
+      }
+    }
+
+    if (
+      candidate &&
+      candidate !== "." &&
+      (!rule.directoryOnly || candidateIsDirectory)
+    ) {
+      if (rule.hasSlash) {
+        if (rule.pattern.test(candidate)) {
+          return true;
+        }
+      } else if (rule.anchored) {
+        if (rule.pattern.test(candidate)) {
+          return true;
+        }
+      } else if (
+        candidate.split("/").some((part) => rule.pattern.test(part))
+      ) {
+        return true;
+      }
+    }
+
+    const separator = candidate.lastIndexOf("/");
+    if (separator < 0) {
+      break;
+    }
+    candidate = candidate.slice(0, separator);
+    candidateIsDirectory = true;
+    if (rule.basePath && candidate === rule.basePath) {
+      candidate = ".";
+    }
+  }
+  return false;
+}
+
+function isGitignored(relativePath, rules, isDirectory = false) {
+  let ignored = false;
+  for (const rule of rules) {
+    if (gitignoreRuleMatches(relativePath, rule, isDirectory)) {
+      ignored = !rule.negated;
+    }
+  }
+  return ignored;
+}
+
 async function listFiles(
   directory,
   relativeDirectory = "",
   isExcluded = () => false,
+  inheritedGitignoreRules = [],
+  collectedGitignoreRules = [],
 ) {
   const entries = await readdir(directory, { withFileTypes: true });
+  let gitignoreRules = inheritedGitignoreRules;
+  try {
+    const contents = await readFile(path.join(directory, ".gitignore"), "utf8");
+    const localRules = parseGitignore(contents, relativeDirectory);
+    gitignoreRules = [...inheritedGitignoreRules, ...localRules];
+    collectedGitignoreRules.push(...localRules);
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      throw error;
+    }
+  }
   const files = [];
 
   for (const entry of entries) {
     const relativePath = path.join(relativeDirectory, entry.name);
     const absolutePath = path.join(directory, entry.name);
+    const normalizedPath = relativePath.split(path.sep).join("/");
     if (entry.isDirectory()) {
-      if (ignoredDirectories.has(entry.name) || isExcluded(relativePath)) {
+      if (
+        ignoredDirectories.has(entry.name) ||
+        isExcluded(relativePath) ||
+        isGitignored(normalizedPath, gitignoreRules, true)
+      ) {
         continue;
       }
       files.push(
-        ...(await listFiles(absolutePath, relativePath, isExcluded)),
+        ...(await listFiles(
+          absolutePath,
+          relativePath,
+          isExcluded,
+          gitignoreRules,
+          collectedGitignoreRules,
+        )),
       );
-    } else if (entry.isFile() && !isExcluded(relativePath)) {
+    } else if (
+      entry.isFile() &&
+      !isExcluded(relativePath) &&
+      !isGitignored(normalizedPath, gitignoreRules, false)
+    ) {
       files.push({ absolutePath, relativePath });
     }
   }
@@ -142,6 +302,7 @@ class WorkspaceSnapshotCache {
   constructor(workspaceRoots, excludedPaths = []) {
     this.roots = workspaceRoots.map((root) => path.resolve(root));
     this.setExcludedPaths(excludedPaths);
+    this.gitignoreRules = this.roots.map(() => []);
     this.files = new Map();
     this.initialized = false;
     this.queue = Promise.resolve();
@@ -176,15 +337,19 @@ class WorkspaceSnapshotCache {
     const seen = new Set();
     for (let rootIndex = 0; rootIndex < this.roots.length; rootIndex += 1) {
       const root = this.roots[rootIndex];
+      const gitignoreRules = [];
       for (const file of await listFiles(
         root,
         "",
         (relativePath) => this.isExcluded(relativePath),
+        [],
+        gitignoreRules,
       )) {
         const key = this.snapshotPath(rootIndex, file.relativePath);
         seen.add(key);
         await this.updateFile(key, file.absolutePath, false);
       }
+      this.gitignoreRules[rootIndex] = gitignoreRules;
     }
 
     for (const key of this.files.keys()) {
@@ -237,11 +402,23 @@ class WorkspaceSnapshotCache {
         continue;
       }
 
+      if (
+        isGitignored(
+          relativePath.split(path.sep).join("/"),
+          this.gitignoreRules[rootIndex],
+          fileStat.isDirectory(),
+        )
+      ) {
+        this.removePath(keyPrefix);
+        continue;
+      }
+
       if (fileStat.isDirectory()) {
         const files = await listFiles(
           absolutePath,
           relativePath,
           (entryPath) => this.isExcluded(entryPath),
+          this.gitignoreRules[rootIndex],
         );
         const seen = new Set();
         for (const file of files) {
@@ -315,7 +492,12 @@ class WorkspaceSnapshotCache {
           relativePath === ".." ||
           relativePath.startsWith(`..${path.sep}`) ||
           parts.some((part) => ignoredDirectories.has(part)) ||
-          this.isExcluded(relativePath)
+          this.isExcluded(relativePath) ||
+          isGitignored(
+            relativePath.split(path.sep).join("/"),
+            this.gitignoreRules[rootIndex],
+            false,
+          )
         ) {
           continue;
         }

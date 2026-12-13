@@ -33,9 +33,11 @@ Go, and Rust:
 For JavaScript/TypeScript scripts, the package manager is selected from
 `package.json`'s `packageManager` field, then a recognized lockfile, and finally
 defaults to npm. The recognized managers are npm, pnpm, Yarn, and Bun.
+In automatic mode, all supported test projects under the first workspace folder
+are run, including projects in nested directories.
 
-Run **Tests-Freshness: Run All and Update Freshness** or
-**Tests-Freshness: Cancel Current Run**
+Run **Test Freshness: Run All and Update Freshness** or
+**Test Freshness: Cancel Current Run**
 from the Command Palette, or use the status bar item to run and click it again
 to cancel. Each run is compared with a deterministic snapshot of
 workspace files. Unsaved editor buffers are included, and common
@@ -43,6 +45,7 @@ generated/dependency directories such as `.git`, `.venv`, `node_modules`,
 `target`, `build`, and `dist` are ignored. The latest result and snapshot are
 saved for the workspace and checked again when it opens.
 A canceled run retains the last completed test result.
+Files excluded by repository `.gitignore` rules are also omitted from snapshots.
 
 Use `pythonTestFreshness.snapshotExclude` to add workspace-relative glob
 patterns to the snapshot exclusions. Patterns support `*`, `**`, and `?`; for

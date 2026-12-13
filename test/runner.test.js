@@ -23,9 +23,11 @@ const path = require("node:path");
 const test = require("node:test");
 const {
   detectLanguage,
+  findTestProjects,
   getPythonFallbackExecutable,
   resolveTestCwd,
   resolveTestRun,
+  resolveTestRuns,
 } = require("../runner");
 
 test("built-in language profiles use standard commands", async () => {
@@ -251,6 +253,60 @@ test("auto detection recognizes supported workspace manifests", async () => {
     await rm(path.join(root, "Cargo.toml"));
     await mkdir(path.join(root, "tests"));
     assert.equal(await detectLanguage(root), "python");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("auto mode resolves all supported test projects, including nested projects", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "test-freshness-"));
+  try {
+    await mkdir(path.join(root, "tests"));
+    await writeFile(path.join(root, "tests", "test_sample.py"), "");
+    await writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({ scripts: { test: "node --test" } }),
+    );
+    await writeFile(path.join(root, "go.mod"), "module example\n");
+    await mkdir(path.join(root, "rust-project"), { recursive: true });
+    await writeFile(path.join(root, "rust-project", "Cargo.toml"), "[package]\n");
+    await mkdir(path.join(root, "node_modules", "nested"), { recursive: true });
+    await writeFile(path.join(root, "node_modules", "nested", "Cargo.toml"), "");
+
+    const projects = await findTestProjects(root);
+    assert.deepEqual(
+      projects.map(({ language, root: projectRoot }) => [
+        language,
+        path.relative(root, projectRoot) || ".",
+      ]),
+      [
+        ["go", "."],
+        ["javascript", "."],
+        ["python", "."],
+        ["rust", "rust-project"],
+      ],
+    );
+
+    const runs = await resolveTestRuns({
+      language: "auto",
+      workspaceRoot: root,
+      testArgs: [],
+      testExecutable: "",
+      unittestArgs: [],
+      platform: "linux",
+    });
+    assert.deepEqual(
+      runs.map(({ language, workspaceRoot }) => [
+        language,
+        path.relative(root, workspaceRoot) || ".",
+      ]),
+      [
+        ["go", "."],
+        ["javascript", "."],
+        ["python", "."],
+        ["rust", "rust-project"],
+      ],
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }
